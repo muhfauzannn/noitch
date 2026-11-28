@@ -49,8 +49,8 @@ public:
     void PointerDown(float x, float y);
     void PointerUp(float x, float y);
 
-    // True during a slider drag, which may leave the island without closing it.
-    bool IsInteracting() const { return pressed_ == HomeControl::Slider; }
+    // Pointer drags can leave the island without closing it.
+    bool IsInteracting() const { return pressed_ == HomeControl::Slider || stageDragOrigin_.has_value(); }
 
 
 private:
@@ -100,6 +100,10 @@ private:
     int stageHover_ = kNoStageSlot;
     // A stage line pressed, answered with a jump to it when released over the same line.
     int pressedStageSlot_ = kNoStageSlot;
+    std::optional<float> stageDragOrigin_;
+    bool stageIsDragging_ = false;
+    std::array<float, 4> stageOffsets_{};
+    HomeModel shownModel_;
 };
 
 }  // namespace noitch

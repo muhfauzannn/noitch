@@ -30,13 +30,23 @@ public:
     // `barTint` colours the progress bar and `glow` the wash behind the page, as BGRA; 0xFFFFFFFF is
     // white and none.
     void SetArtwork(const std::shared_ptr<const Artwork>& artwork, uint32_t barTint, uint32_t glow);
+    void LayoutStage(const HomeModel& model);
+    float StageOverflow(int slot) const;
+    int StageSlotForDrag(float x, float y) const;
     // `stageHover` is the stage slot under the pointer, or kNoStageSlot.
-    HRESULT Paint(const HomeModel& model, HomeControl hovered, bool isPressed, int stageHover = kNoStageSlot);
+    HRESULT Paint(const HomeModel& model, HomeControl hovered, bool isPressed, int stageHover, const std::array<float, 4>& offsets);
 
 private:
     HRESULT CreateFormats();
     void PaintGlow(const D2D1_RECT_F& whole, bool onStage);
-    void PaintStage(const HomeModel& model, int stageHover);
+    struct StageText {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> text;
+        HomeRect frame{};
+        float overflow = 0;
+    };
+    StageText LayoutStageText(const std::string& text, IDWriteTextFormat* format, HomeRect frame);
+    void PaintStage(int stageHover, const std::array<float, 4>& offsets);
+    void PaintStageText(const StageText& line, float opacity, float offset);
     void PaintLyricsButton(const HomeModel& model, HomeControl hovered, bool isPressed);
     void PaintText(const std::string& text, IDWriteTextFormat* format, const HomeRect& rect, float opacity);
     void PaintIcon(const wchar_t* glyph, HomeControl control, float opacity, bool isLarge);
@@ -64,6 +74,9 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> stageSideFormat_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> stageStatusFormat_;
     Microsoft::WRL::ComPtr<ID2D1BitmapBrush> artworkBrush_;
+    std::array<StageText, 4> stageLines_;
+    StageText stageReading_;
+    bool stageIsStatus_ = false;
     uint32_t tint_ = 0xFFFFFFFF;
     uint32_t glow_ = 0xFFFFFFFF;
 };

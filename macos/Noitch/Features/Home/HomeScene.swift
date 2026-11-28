@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import QuartzCore
 
 /// Home's layers. It draws what it is given and decides nothing, and it never draws per frame: text
@@ -59,8 +60,11 @@ final class HomeScene {
     private let stageGroup = CALayer()
     private let stage = CALayer()
     /// Five lines take turns: four in slots -1 to 2, and one about to rise in from below.
-    private let stageLayers = (0..<5).map { _ in HomeScene.makeText(size: 20, weight: .bold, opacity: 0) }
-    private let stageReadings = (0..<5).map { _ in HomeScene.makeText(size: 12, weight: .medium, opacity: 0) }
+    private let stageLayers = (0..<5).map { _ in CALayer() }
+    private let stageText = (0..<5).map { _ in HomeScene.makeText(size: 20, weight: .bold, opacity: 1) }
+    private let stageReadings = (0..<5).map { _ in HomeScene.makeText(size: 12, weight: .medium, opacity: 1) }
+    private let stageReadingGroups = (0..<5).map { _ in CALayer() }
+    private var hintLayers: [ObjectIdentifier: CATextLayer] = [:]
     private var stageOrder = [0, 1, 2, 3]
     private var stageSpare = 4
     private var stageHover: Int?
@@ -124,14 +128,28 @@ final class HomeScene {
         stage.opacity = 0
         stageGroup.addSublayer(stage)
         let line = layout.stageLine(0)
-        for (layer, reading) in zip(stageLayers, stageReadings) {
+        for index in stageLayers.indices {
+            let layer = stageLayers[index]
+            let text = stageText[index]
+            let reading = stageReadings[index]
             layer.bounds = CGRect(x: 0, y: 0, width: line.width, height: HomeLayout.stageLineHeight)
-            layer.alignmentMode = .center
-            layer.contentsScale = scale
-            reading.alignmentMode = .center
-            reading.contentsScale = scale
-            reading.frame = CGRect(x: 0, y: HomeLayout.stageLineHeight, width: line.width, height: 18)
-            layer.addSublayer(reading)
+            // Clip horizontally. The reading hangs below the original at the same scale.
+            for (content, group) in [(text, layer), (reading, stageReadingGroups[index])] {
+                let isReading = content === reading
+                if isReading {
+                    group.frame = CGRect(x: 0, y: HomeLayout.stageLineHeight, width: line.width, height: 18)
+                    layer.addSublayer(group)
+                }
+                let viewport = CALayer()
+                viewport.frame = group.bounds
+                viewport.masksToBounds = true
+                group.addSublayer(viewport)
+                content.frame = viewport.bounds
+                content.alignmentMode = .center
+                content.truncationMode = .none
+                content.contentsScale = scale
+                viewport.addSublayer(content)
+            }
             stage.addSublayer(layer)
         }
         for (slot, index) in zip(HomeLayout.stageSlots, stageOrder) { placeOnStage(index, slot: slot) }
@@ -211,6 +229,7 @@ final class HomeScene {
     func apply(_ model: HomeModel) {
         guard model != shownModel else { return }
         let previous = shownModel
+        let stageChanged = !stageContentMatches(model)
         shownModel = model
         let now = CACurrentMediaTime()
         CATransaction.begin()
@@ -234,7 +253,7 @@ final class HomeScene {
         remaining.string = model.remainingText
         showLyrics(model, previous: previous, now: now)
         buttonGroup.isHidden = !model.showsLyricsButton
-        showStage(model, previous: previous, now: now)
+        if model.isOnStage && stageChanged { showStage(model, previous: previous, now: now) }
         if model.isOnStage != isOnStage { setOnStage(model.isOnStage, animated: previous != nil, now: now) }
 
         setIcon(model.isPlaying ? .pause : .play, for: .playPause)
@@ -247,6 +266,74 @@ final class HomeScene {
         icons[.repeatMode]?.opacity = model.repeatMode == .off ? Self.idleOpacity : 1
         icons[.shuffle]?.isHidden = !model.showsShuffleAndRepeat
         icons[.repeatMode]?.isHidden = !model.showsShuffleAndRepeat
+        CATransaction.commit()
+    }
+
+    func stageContentMatches(_ model: HomeModel) -> Bool {
+        guard let shownModel, shownModel.isOnStage == model.isOnStage else { return false }
+        guard model.isOnStage else { return true }
+        return shownModel.lyricIndex == model.lyricIndex
+            && shownModel.title == model.title && shownModel.artist == model.artist
+            && shownModel.stageLines == model.stageLines && shownModel.stageRomanizations == model.stageRomanizations
+            && shownModel.stageIsStatus == model.stageIsStatus
+    }
+
+    private func setStageText(_ value: String, on layer: CATextLayer) {
+        guard (layer.string as? String) != value, let viewport = layer.superlayer else { return }
+        layer.string = value
+        guard let font = layer.font as? NSFont else { return }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [.font: font]))
+        let glyphs = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+        let width = ceil(max(advance, glyphs.maxX) + max(0, -glyphs.minX))
+        layer.frame.size.width = max(viewport.bounds.width, width)
+
+        // The arrow sits in the side margin and moves with the row's vertical transition.
+        let id = ObjectIdentifier(layer)
+        if width > viewport.bounds.width {
+            if hintLayers[id] == nil {
+                let arrow = Self.makeText(size: 12, weight: .medium, opacity: 0.45)
+                arrow.string = "↔"
+                arrow.contentsScale = layer.contentsScale
+                arrow.frame = CGRect(x: viewport.frame.maxX + 5, y: 0, width: 16, height: 16)
+                arrow.position.y = viewport.frame.midY
+                viewport.superlayer?.addSublayer(arrow)
+                hintLayers[id] = arrow
+            }
+        } else {
+            hintLayers.removeValue(forKey: id)?.removeFromSuperlayer()
+        }
+    }
+
+    private func stageTextScale(_ slot: Int) -> CGFloat {
+        slot == 0 ? (stageIsStatus ? 0.8 : 1) : HomeLayout.stageScale
+    }
+
+    func stageOverflow(_ slot: Int) -> CGFloat {
+        let index = stageOrder[slot + 1]
+        let width = layout.stageLine(0).width
+        return (max(stageText[index].bounds.width, slot == 0 ? stageReadings[index].bounds.width : 0) - width) * stageTextScale(slot)
+    }
+
+    func stageSlotForDrag(at point: CGPoint) -> Int? {
+        let line = layout.stageLine(0)
+        let reading = stageReadingGroups[stageOrder[1]]
+        if !(stageReadings[stageOrder[1]].string as? String ?? "").isEmpty {
+            let original = line.offsetBy(dx: 0, dy: -7)
+            let readingFrame = reading.frame.offsetBy(dx: original.minX, dy: original.minY)
+            if original.union(readingFrame).contains(point) { return 0 }
+        }
+        return layout.stageSlot(at: point)
+    }
+
+    func setStageOffset(_ offset: CGFloat, slot: Int) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let index = stageOrder[slot + 1]
+        for layer in [stageText[index], stageReadings[index]] {
+            let overflow = layer.bounds.width - layout.stageLine(0).width
+            layer.frame.origin.x = -min(overflow, offset / stageTextScale(slot))
+        }
         CATransaction.commit()
     }
 
@@ -295,16 +382,17 @@ final class HomeScene {
     /// middle, the one before drifts up and away, and the next rises in from below. Only position,
     /// scale and opacity move. Anything else, such as a seek, crossfades.
     private func showStage(_ model: HomeModel, previous: HomeModel?, now: CFTimeInterval) {
-        let shown = stageOrder.map { stageLayers[$0].string as? String ?? "" }
-        let readings = stageOrder.map { stageReadings[$0].string as? String ?? "" }
-        guard shown != model.stageLines || readings != model.stageRomanizations || stageIsStatus != model.stageIsStatus else { return }
+        let shown = stageOrder.map { stageText[$0].string as? String ?? "" }
+        for slot in HomeLayout.stageSlots { setStageOffset(0, slot: slot) }
+        stageText[stageSpare].frame.origin.x = 0
+        stageReadings[stageSpare].frame.origin.x = 0
         stageIsStatus = model.stageIsStatus
         let steppedForward = isOnStage && !Motion.reduceMotion && previous != nil && !model.stageIsStatus
             && model.lyricIndex != nil && (previous?.lyricIndex ?? -1) + 1 == model.lyricIndex && shown[2] == model.stageLines[1]
         if steppedForward {
             let order = stageOrder
-            stageLayers[stageSpare].string = model.stageLines[3]
-            stageReadings[stageSpare].string = model.stageRomanizations[3]
+            setStageText(model.stageLines[3], on: stageText[stageSpare])
+            setStageText(model.stageRomanizations[3], on: stageReadings[stageSpare])
             placeOnStage(stageSpare, slot: 3)
             moveOnStage(order[0], to: -2, begin: now, duration: 0.4)
             moveOnStage(order[1], to: -1, begin: now, duration: 0.5)
@@ -316,8 +404,8 @@ final class HomeScene {
         } else {
             for (offset, index) in stageOrder.enumerated() {
                 let layer = stageLayers[index]
-                layer.string = model.stageLines[offset]
-                stageReadings[index].string = model.stageRomanizations[offset]
+                setStageText(model.stageLines[offset], on: stageText[index])
+                setStageText(model.stageRomanizations[offset], on: stageReadings[index])
                 placeOnStage(index, slot: offset - 1)
                 if isOnStage { Motion.riseIn(layer, from: 8, duration: 0.45, begin: now + Double(offset) * 0.04) }
             }
@@ -336,7 +424,7 @@ final class HomeScene {
 
     private func placeOnStage(_ index: Int, slot: Int) {
         let layer = stageLayers[index]
-        let reading = stageReadings[index]
+        let reading = stageReadingGroups[index]
         let target = stageTarget(slot, index: index)
         reading.removeAllAnimations()
         reading.opacity = slot == 0 ? 0.7 : 0
@@ -348,7 +436,7 @@ final class HomeScene {
 
     private func moveOnStage(_ index: Int, to slot: Int, begin: CFTimeInterval, duration: CFTimeInterval) {
         let layer = stageLayers[index]
-        let reading = stageReadings[index]
+        let reading = stageReadingGroups[index]
         let target = stageTarget(slot, index: index)
         // The reading inherits its original line's position and scale, even when interrupted.
         let readingOpacity: Float = slot == 0 ? 0.7 : 0

@@ -1,5 +1,7 @@
 #include "home_controller.h"
 
+#include <utility>
+
 namespace noitch {
 
 namespace {
@@ -14,6 +16,7 @@ void HomeController::IslandWillOpen(const HomeLayout& layout, float left, float 
     isOpen_ = true;
     if (!scene_.Exists() || scale != scale_ || left != left_ || layout.Width() != layout_.Width() || layout.Height() != layout_.Height()) {
         scene_.Release();
+        shownModel_ = {};
         layout_ = layout;
         left_ = left;
         scale_ = scale;
@@ -33,6 +36,8 @@ void HomeController::IslandWillClose() {
     pressed_ = HomeControl::None;
     stageHover_ = kNoStageSlot;
     pressedStageSlot_ = kNoStageSlot;
+    stageDragOrigin_.reset();
+    stageIsDragging_ = false;
     scrubFraction_.reset();
     // One-shot, not periodic: it fires once, unless the island reopens first.
     SetTimer(window_, kReleaseTimer, kReleaseDelayMs, nullptr);
@@ -47,6 +52,7 @@ void HomeController::Release() {
     monitor_->SetNeeded(NowPlayingMonitor::kHome, false);
     scene_.Release();
     shownArtwork_.reset();
+    shownModel_ = {};
     nowPlaying_ = NowPlaying{};
     lyrics_.reset();
     lyricsKey_.clear();
@@ -143,8 +149,15 @@ double HomeController::CurrentPosition() const {
 
 void HomeController::Refresh() {
     if (!isOpen_) return;
-    scene_.Paint(MakeHomeModel(nowPlaying_, lyrics_.get(), isLoadingLyrics_, CurrentPosition(), settings_, skippingFrom_.has_value(), IsOnStage()),
-                 hovered_, pressed_ != HomeControl::None, stageHover_);
+    auto model = MakeHomeModel(nowPlaying_, lyrics_.get(), isLoadingLyrics_, CurrentPosition(), settings_, skippingFrom_.has_value(), IsOnStage());
+    if (!shownModel_.StageContentMatches(model)) {
+        if (pressedStageSlot_ != kNoStageSlot) stageIsDragging_ = true;
+        stageDragOrigin_.reset();
+        stageOffsets_.fill(0);
+        scene_.LayoutStage(model);
+    }
+    shownModel_ = std::move(model);
+    scene_.Paint(shownModel_, hovered_, pressed_ != HomeControl::None, stageHover_, stageOffsets_);
     ScheduleTick();
 }
 
@@ -164,6 +177,19 @@ void HomeController::ScheduleTick() {
 }
 
 void HomeController::PointerMoved(float x, float y) {
+    if (stageDragOrigin_) {
+        const float delta = *stageDragOrigin_ - x;
+        if (!stageIsDragging_ && std::abs(delta) < 4 * scale_) return;
+        stageIsDragging_ = true;
+        stageDragOrigin_ = x;
+        auto& offset = stageOffsets_[pressedStageSlot_ + 1];
+        const float next = std::clamp(offset + delta, 0.0f, scene_.StageOverflow(pressedStageSlot_));
+        if (next != offset) {
+            offset = next;
+            scene_.Paint(shownModel_, hovered_, false, stageHover_, stageOffsets_);
+        }
+        return;
+    }
     if (pressed_ == HomeControl::Slider && scrubFraction_) {
         scrubFraction_ = layout_.SliderFraction(x);
         Refresh();
@@ -181,7 +207,15 @@ void HomeController::PointerMoved(float x, float y) {
 void HomeController::PointerDown(float x, float y) {
     const HomeControl control = layout_.ControlAt(x, y, IsOnStage());
     if (control == HomeControl::None) {
-        if (IsOnStage() && StageLineIndex(x, y) >= 0) pressedStageSlot_ = layout_.StageSlotAt(x, y);
+        if (IsOnStage()) {
+            const int slot = scene_.StageSlotForDrag(x, y);
+            if (slot != kNoStageSlot && scene_.StageOverflow(slot) > 0) {
+                pressedStageSlot_ = slot;
+                stageDragOrigin_ = x;
+            } else if (StageLineIndex(x, y) >= 0) {
+                pressedStageSlot_ = layout_.StageSlotAt(x, y);
+            }
+        }
         return;
     }
     pressed_ = control;
@@ -194,8 +228,11 @@ void HomeController::PointerUp(float x, float y) {
     if (pressedStageSlot_ != kNoStageSlot) {
         const int slot = pressedStageSlot_;
         pressedStageSlot_ = kNoStageSlot;
+        stageDragOrigin_.reset();
+        const bool dragged = stageIsDragging_;
+        stageIsDragging_ = false;
         const int line = StageLineIndex(x, y);
-        if (layout_.StageSlotAt(x, y) == slot && line >= 0) JumpToLine(line);
+        if (!dragged && layout_.StageSlotAt(x, y) == slot && line >= 0) JumpToLine(line);
         return;
     }
     const HomeControl control = pressed_;
