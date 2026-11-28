@@ -68,12 +68,13 @@ HRESULT HomeScene::Create(Compositor& compositor, const HomeLayout& layout, floa
 }
 
 HRESULT HomeScene::CreateFormats() {
-    const auto make = [this](const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT alignment, IDWriteTextFormat** format) {
+    const auto make = [this](const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT alignment, IDWriteTextFormat** format, bool trim = true) {
         HRESULT hr = writeFactory_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * scale_, L"", format);
         if (FAILED(hr)) return hr;
         (*format)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         (*format)->SetTextAlignment(alignment);
         (*format)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (!trim) return S_OK;
         ComPtr<IDWriteInlineObject> ellipsis;
         if (SUCCEEDED(writeFactory_->CreateEllipsisTrimmingSign(*format, &ellipsis))) {
             const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -92,9 +93,9 @@ HRESULT HomeScene::CreateFormats() {
     if (FAILED(hr = make(L"Segoe UI", 11, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &remainingFormat_))) return hr;
     if (FAILED(hr = make(L"Segoe MDL2 Assets", 15, DWRITE_FONT_WEIGHT_NORMAL, center, &iconFormat_))) return hr;
     if (FAILED(hr = make(L"Segoe MDL2 Assets", 12, DWRITE_FONT_WEIGHT_NORMAL, center, &smallIconFormat_))) return hr;
-    if (FAILED(hr = make(L"Segoe UI", 20, DWRITE_FONT_WEIGHT_BOLD, center, &stageFormat_))) return hr;
-    if (FAILED(hr = make(L"Segoe UI", 14, DWRITE_FONT_WEIGHT_BOLD, center, &stageSideFormat_))) return hr;
-    if (FAILED(hr = make(L"Segoe UI", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, center, &stageStatusFormat_))) return hr;
+    if (FAILED(hr = make(L"Segoe UI", 20, DWRITE_FONT_WEIGHT_BOLD, center, &stageFormat_, false))) return hr;
+    if (FAILED(hr = make(L"Segoe UI", 14, DWRITE_FONT_WEIGHT_BOLD, center, &stageSideFormat_, false))) return hr;
+    if (FAILED(hr = make(L"Segoe UI", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, center, &stageStatusFormat_, false))) return hr;
     return make(L"Segoe MDL2 Assets", 21, DWRITE_FONT_WEIGHT_NORMAL, center, &largeIconFormat_);
 }
 
@@ -111,6 +112,8 @@ void HomeScene::Release() {
     iconFormat_.Reset();
     largeIconFormat_.Reset();
     smallIconFormat_.Reset();
+    stageLines_ = {};
+    stageReading_ = {};
     stageFormat_.Reset();
     stageSideFormat_.Reset();
     stageStatusFormat_.Reset();
@@ -187,26 +190,73 @@ void HomeScene::PaintGlow(const D2D1_RECT_F& whole, bool onStage) {
     }
 }
 
-// The line being sung, large in the middle; the one before above it and the two after below, smaller
-// and dimmer. Lines are redrawn in place; the slide macOS does would need a visual per line.
-void HomeScene::PaintStage(const HomeModel& model, int stageHover) {
-    for (int slot = kFirstStageSlot; slot <= kLastStageSlot; ++slot) {
-        const std::string& text = model.stageLines[static_cast<size_t>(slot + 1)];
-        if (slot == 0) {
-            auto frame = layout_.StageLine(0);
-            if (!model.stageRomanizations[1].empty()) frame.y -= 7 * scale_;
-            PaintText(text, model.stageIsStatus ? stageStatusFormat_.Get() : stageFormat_.Get(), frame, model.stageIsStatus ? 0.55f : 1.0f);
-            if (!model.stageRomanizations[1].empty()) {
-                auto reading = layout_.StageLine(0);
-                reading.y += 20 * scale_;
-                reading.height = 18 * scale_;
-                PaintText(model.stageRomanizations[1], stageSideFormat_.Get(), reading, 0.7f);
-            }
-            continue;
-        }
-        const float opacity = slot == stageHover ? kStageHoverOpacity : kStageOpacity[slot + 1];
-        PaintText(text, stageSideFormat_.Get(), layout_.StageLine(slot), opacity);
+HomeScene::StageText HomeScene::LayoutStageText(const std::string& text, IDWriteTextFormat* format, HomeRect frame) {
+    StageText line;
+    line.frame = frame;
+    if (text.empty()) return line;
+    const auto wide = Widen(text);
+    if (FAILED(writeFactory_->CreateTextLayout(wide.data(), static_cast<UINT32>(wide.size()), format,
+                                               frame.width, frame.height, &line.text))) return line;
+    DWRITE_TEXT_METRICS metrics{};
+    if (SUCCEEDED(line.text->GetMetrics(&metrics))) {
+        const float width = std::ceil(metrics.width);
+        if (width > frame.width && SUCCEEDED(line.text->SetMaxWidth(width))) line.overflow = width - frame.width;
     }
+    return line;
+}
+
+void HomeScene::LayoutStage(const HomeModel& model) {
+    if (!surface_ || !model.isOnStage) {
+        stageLines_ = {};
+        stageReading_ = {};
+        return;
+    }
+    stageIsStatus_ = model.stageIsStatus;
+    const bool hasReading = !model.stageRomanizations[1].empty();
+    for (int slot = kFirstStageSlot; slot <= kLastStageSlot; ++slot) {
+        auto frame = layout_.StageLine(slot);
+        if (slot == 0 && hasReading) frame.y -= 7 * scale_;
+        auto* format = slot == 0 ? (stageIsStatus_ ? stageStatusFormat_.Get() : stageFormat_.Get()) : stageSideFormat_.Get();
+        stageLines_[slot + 1] = LayoutStageText(model.stageLines[slot + 1], format, frame);
+    }
+    auto reading = layout_.StageLine(0);
+    reading.y += 20 * scale_;
+    reading.height = 18 * scale_;
+    stageReading_ = LayoutStageText(model.stageRomanizations[1], stageSideFormat_.Get(), reading);
+}
+
+float HomeScene::StageOverflow(int slot) const {
+    const float reading = slot == 0 ? stageReading_.overflow : 0;
+    return std::max(stageLines_[slot + 1].overflow, reading);
+}
+
+int HomeScene::StageSlotForDrag(float x, float y) const {
+    if (stageReading_.text && (stageReading_.frame.Contains(x, y) || stageLines_[1].frame.Contains(x, y))) return 0;
+    return layout_.StageSlotAt(x, y);
+}
+
+void HomeScene::PaintStageText(const StageText& line, float opacity, float offset) {
+    if (!line.text) return;
+    context_->PushAxisAlignedClip(ToD2D(line.frame), D2D1_ANTIALIAS_MODE_ALIASED);
+    brush_->SetColor(White(opacity));
+    const auto origin = D2D1::Point2F(line.frame.x - std::min(line.overflow, offset), line.frame.y);
+    context_->DrawTextLayout(origin, line.text.Get(), brush_.Get());
+    context_->PopAxisAlignedClip();
+    if (line.overflow > 0) {
+        const float x = line.frame.Right() + 5 * scale_;
+        const auto hint = D2D1::RectF(x, line.frame.y, x + 16 * scale_, line.frame.Bottom());
+        brush_->SetColor(White(opacity * 0.45f));
+        context_->DrawText(L"\u2194", 1, timeFormat_.Get(), hint, brush_.Get());
+    }
+}
+
+void HomeScene::PaintStage(int stageHover, const std::array<float, 4>& offsets) {
+    for (int slot = kFirstStageSlot; slot <= kLastStageSlot; ++slot) {
+        const float opacity = slot == 0 ? (stageIsStatus_ ? 0.55f : 1.0f)
+            : (slot == stageHover ? kStageHoverOpacity : kStageOpacity[slot + 1]);
+        PaintStageText(stageLines_[slot + 1], opacity, offsets[slot + 1]);
+    }
+    PaintStageText(stageReading_, 0.7f, offsets[1]);
 }
 
 // A speech bubble at the end of the title row; on the stage it sits in the corner on a white disc,
@@ -231,7 +281,7 @@ void HomeScene::PaintLyricsButton(const HomeModel& model, HomeControl hovered, b
     context_->DrawText(kGlyphLyrics, 1, smallIconFormat_.Get(), ToD2D(frame), brush_.Get());
 }
 
-HRESULT HomeScene::Paint(const HomeModel& model, HomeControl hovered, bool isPressed, int stageHover) {
+HRESULT HomeScene::Paint(const HomeModel& model, HomeControl hovered, bool isPressed, int stageHover, const std::array<float, 4>& offsets) {
     if (!surface_) return S_OK;
     ComPtr<IDXGISurface> dxgiSurface;
     POINT offset{};
@@ -256,7 +306,7 @@ HRESULT HomeScene::Paint(const HomeModel& model, HomeControl hovered, bool isPre
     PaintGlow(whole, model.isOnStage);
     PaintLyricsButton(model, hovered, isPressed);
     if (model.isOnStage) {
-        PaintStage(model, stageHover);
+        PaintStage(stageHover, offsets);
         context_->PopAxisAlignedClip();
         hr = context_->EndDraw();
         context_->SetTarget(nullptr);

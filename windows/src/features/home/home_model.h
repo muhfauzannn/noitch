@@ -57,6 +57,14 @@ struct HomeModel {
     std::array<std::string, 4> stageLines;
     std::array<std::string, 4> stageRomanizations;
     bool stageIsStatus = false;
+
+    bool StageContentMatches(const HomeModel& other) const {
+        if (isOnStage != other.isOnStage) return false;
+        if (!isOnStage) return true;
+        return lyricIndex == other.lyricIndex && title == other.title
+            && artist == other.artist && stageLines == other.stageLines
+            && stageRomanizations == other.stageRomanizations && stageIsStatus == other.stageIsStatus;
+    }
 };
 
 inline std::string LyricStatus(const Lyrics* lyrics, bool isLoading) {

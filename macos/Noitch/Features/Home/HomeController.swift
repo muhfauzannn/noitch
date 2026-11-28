@@ -43,6 +43,9 @@ final class HomeController {
     private var prefersStage = false
     /// A stage line pressed, answered with a jump to it when released over the same line.
     private var pressedStageSlot: Int?
+    private var stageDragOrigin: CGFloat?
+    private var stageIsDragging = false
+    private var stageOffsets = [CGFloat](repeating: 0, count: 4)
     private var isOnStage: Bool { prefersStage && settings.showLyrics }
 
     private var isDemo: Bool { monitor.isDemo }
@@ -64,7 +67,7 @@ final class HomeController {
     private var isHolding = false
 
     /// True during a slider drag, which may leave the island without closing it.
-    var isInteracting: Bool { pressed == .slider }
+    var isInteracting: Bool { pressed == .slider || stageDragOrigin != nil }
 
     func stop() {
         monitor.stop()
@@ -116,6 +119,8 @@ final class HomeController {
         hovered = nil
         pressed = nil
         pressedStageSlot = nil
+        stageDragOrigin = nil
+        stageIsDragging = false
         scrubFraction = nil
         scene?.setHover(nil, isPressed: false)
         scene?.setStageHover(nil)
@@ -218,7 +223,8 @@ final class HomeController {
     }
 
     private func render() {
-        scene?.apply(HomeModel(
+        guard let scene else { return }
+        let model = HomeModel(
             nowPlaying: nowPlaying,
             lyrics: lyrics,
             isLoadingLyrics: isLoadingLyrics,
@@ -226,7 +232,13 @@ final class HomeController {
             settings: settings,
             isSkipping: skippingFrom != nil,
             onStage: isOnStage
-        ))
+        )
+        if !scene.stageContentMatches(model) {
+            if pressedStageSlot != nil { stageIsDragging = true }
+            stageDragOrigin = nil
+            stageOffsets = [CGFloat](repeating: 0, count: 4)
+        }
+        scene.apply(model)
     }
 
     /// One shot at a time, only while open and playing. Paused or closed, nothing is scheduled.
@@ -270,7 +282,12 @@ final class HomeController {
         guard let layout else { return }
         guard let control = layout.control(at: point, onStage: isOnStage) else {
             if isOnStage {
-                pressedStageSlot = stageLineIndex(at: point) != nil ? layout.stageSlot(at: point) : nil
+                if let scene, let slot = scene.stageSlotForDrag(at: point), scene.stageOverflow(slot) > 0 {
+                    pressedStageSlot = slot
+                    stageDragOrigin = point.x
+                } else {
+                    pressedStageSlot = stageLineIndex(at: point) != nil ? layout.stageSlot(at: point) : nil
+                }
             } else {
                 pendingCalendarClick = layout.showsCalendar && layout.calendarPanel.contains(point)
             }
@@ -285,6 +302,18 @@ final class HomeController {
     }
 
     func pointerDragged(to point: CGPoint) {
+        if let slot = pressedStageSlot, let origin = stageDragOrigin, let scene {
+            let delta = origin - point.x
+            guard stageIsDragging || abs(delta) >= 4 else { return }
+            stageIsDragging = true
+            stageDragOrigin = point.x
+            let offset = min(max(stageOffsets[slot + 1] + delta, 0), scene.stageOverflow(slot))
+            if offset != stageOffsets[slot + 1] {
+                stageOffsets[slot + 1] = offset
+                scene.setStageOffset(offset, slot: slot)
+            }
+            return
+        }
         guard let layout, pressed == .slider, scrubFraction != nil else { return }
         scrubFraction = layout.sliderFraction(at: point.x)
         refresh()
@@ -298,7 +327,10 @@ final class HomeController {
         }
         if let slot = pressedStageSlot {
             pressedStageSlot = nil
-            if layout?.stageSlot(at: point) == slot, let line = stageLineIndex(at: point) { jump(toLine: line) }
+            stageDragOrigin = nil
+            let dragged = stageIsDragging
+            stageIsDragging = false
+            if !dragged, layout?.stageSlot(at: point) == slot, let line = stageLineIndex(at: point) { jump(toLine: line) }
             return
         }
         guard let layout, let control = pressed else { return }

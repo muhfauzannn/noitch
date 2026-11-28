@@ -327,8 +327,13 @@ Home to the lyrics; clicking it again brings Home back. Numbers are in `HomeLayo
   top-right corner (the same place unless the calendar is showing) and turns into a white disc
   with a black bubble. Every part starts from what is on screen, so a quick second click reverses.
   Windows redraws in one step.
+- **Reading long lines.** Each line has a fixed-width viewport. Short lines stay centred. An
+  overflowing line starts at the left edge with a ↔ marker and can be dragged to reveal its end at
+  the original font size. The current line and its Latin reading share the drag, each stopping at
+  its own end. A lyric change or stage switch resets the horizontal position. Pointer events
+  move the text only while dragging.
 - **Jumping.** Clicking a line seeks to its start, shifted by the timing setting. Hovering one
-  brightens it to 85%. On the stage the only other control is the button.
+  brightens it to 85%. A horizontal drag of at least 4 pt consumes the click on an overflowing line.
 - **Rest.** The stage shows no clock, so its one-shot timer fires only at the next line, not every
   second. With no line left, nothing is scheduled.
 - **Memory.** The choice lasts until the app quits, through closing and the release after it, so the
@@ -674,7 +679,7 @@ The spec both apps follow. Change it here and in both apps together.
 | Settings | Pages, values and defaults in [Settings](#settings); both apps keep the same pages and rows |
 | Home layout | Numbers in `HomeLayout` (macOS) and `home_layout.h` (Windows), which must match |
 | Shelf | Files / Clipboard modes; seven file tiles or four clipboard cards a page, coloured type glyphs, pin and remove bubbles on hover, 50 items per mode, pin/remove/copy/drag, local payload storage; see [Shelf and clipboard](#shelf-and-clipboard) |
-| Lyrics stage | 22 pt button at the title row's end, moving to the top-right corner on the stage; four centred lines with a smaller Latin reading beneath the sung non-Latin line, the sung one 20 pt bold, others 70% at 30%, 55%, 26%; click a line to seek; a wash of the artwork's colour rising from the bottom. See [Lyrics stage](#lyrics-stage) |
+| Lyrics stage | 22 pt button at the title row's end, moving to the top-right corner on the stage; four centred lines with a smaller Latin reading beneath the sung non-Latin line, the sung one 20 pt bold, others 70% at 30%, 55%, 26%; click a line to seek, drag an overflowing line horizontally to read it; a wash of the artwork's colour rising from the bottom. See [Lyrics stage](#lyrics-stage) |
 | Release after closing | 10 s |
 
 The Windows spring is computed from the same parameters. For the collapse spring its stiffness
