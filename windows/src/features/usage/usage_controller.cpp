@@ -30,8 +30,11 @@ void UsageController::PageWillShow(Painter& painter, const UsageLayout& layout, 
     KillTimer(window_, kReleaseTimer);
     isShown_ = true;
     // Show what was last known at once, rather than an empty page while asking.
-    if (claudeLimits_.problem == LimitProblem::Loading) {
-        if (const auto known = Remembered("claude")) claudeLimits_ = *known;
+    if (!claudeLimits_.fiveHour && !claudeLimits_.week) {
+        if (auto known = Remembered("claude")) {
+            if (claudeLimits_.problem != LimitProblem::Loading) known->problem = claudeLimits_.problem;
+            claudeLimits_ = *known;
+        }
     }
     if (!scene_.Exists() && FAILED(scene_.Create(*compositor_, painter, layout, left, scale))) scene_.Release();
     Refresh();
@@ -40,10 +43,7 @@ void UsageController::PageWillShow(Painter& painter, const UsageLayout& layout, 
 void UsageController::PageWillHide() {
     isShown_ = false;
     KillTimer(window_, kTickTimer);
-    ++claudeGeneration_;
-    // A request cut short never answered, so the next showing asks again.
-    if (isFetching_) lastFetch_ = 0;
-    isFetching_ = false;
+    // WinHTTP may still be winding down. Keep it single-flight if the page reopens.
     // One-shot, not periodic: it fires once, unless the page is shown again first.
     SetTimer(window_, kReleaseTimer, kReleaseDelayMs, nullptr);
 }
@@ -58,7 +58,8 @@ void UsageController::Release() {
     KillTimer(window_, kTickTimer);
     scene_.Release();
     source_.reset();
-    claudeLimits_ = ToolLimits::Failed(LimitProblem::Loading);
+    const auto problem = claudeLimits_.problem;
+    claudeLimits_ = ToolLimits::Failed(problem == LimitProblem::None ? LimitProblem::Loading : problem);
     loadedCache_ = false;
     rememberedClaude_.reset();
     rememberedCodex_.reset();
@@ -124,10 +125,10 @@ void UsageController::Refresh() {
     source_->Refresh(now);
     Render();
     const bool due = lastFetch_ == 0 || now - lastFetch_ >= settings_.refreshMinutes * 60 - 5;
-    if (settings_.showClaude && (due || claudeLimits_.problem == LimitProblem::Loading)) {
+    if (settings_.showClaude && due && !isFetching_) {
         lastFetch_ = now;
-        isFetching_ = true;
-        ClaudeLimitSource::Fetch(window_, ++claudeGeneration_, now);
+        isFetching_ = ClaudeLimitSource::Fetch(window_, ++claudeGeneration_, now);
+        if (!isFetching_) UpdateClaudeLimits(ToolLimits::Failed(LimitProblem::Unavailable));
     }
     // One shot at the next minute, only while shown: the countdowns are in minutes, and new log
     // lines and limits are picked up on the same look.
@@ -156,24 +157,24 @@ void UsageController::Render() {
     scene_.Paint(MakeUsageModel(claude, codex, Summarize(log, now, LocalDayStart()), now, LocalClock, settings_));
 }
 
+void UsageController::UpdateClaudeLimits(const ToolLimits& limits) {
+    claudeLimits_ = limits;
+    if (limits.problem == LimitProblem::None) {
+        Remember("claude", limits, UnixNow());
+    } else if (const auto known = Remembered("claude")) {
+        claudeLimits_ = *known;
+        claudeLimits_.problem = limits.problem;
+    }
+    Render();
+}
+
 bool UsageController::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == ClaudeLimitSource::kMessage) {
         std::unique_ptr<ToolLimits> limits(reinterpret_cast<ToolLimits*>(lparam));
         if (wparam == claudeGeneration_ && limits) {
             isFetching_ = false;
-            if (limits->problem == LimitProblem::None) {
-                claudeLimits_ = *limits;
-                Remember("claude", *limits, UnixNow());
-            } else if ((limits->problem == LimitProblem::Unavailable || limits->problem == LimitProblem::Expired) &&
-                       Remembered("claude")) {
-                // Offline, refused or logged out for now: the last good numbers beat a blank page. An
-                // expired login still says so, because only the user can renew it.
-                claudeLimits_ = *Remembered("claude");
-                if (limits->problem == LimitProblem::Expired) claudeLimits_.problem = LimitProblem::Expired;
-            } else {
-                claudeLimits_ = *limits;
-            }
-            Render();
+            if (isShown_ && settings_.showClaude) UpdateClaudeLimits(*limits);
+            else lastFetch_ = 0;
         }
         return true;
     }

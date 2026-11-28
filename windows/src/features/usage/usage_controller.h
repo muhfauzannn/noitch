@@ -40,6 +40,7 @@ private:
     void Release();
     void Refresh();
     void Render();
+    void UpdateClaudeLimits(const ToolLimits& limits);
     // The last good numbers per tool, read from the cache file once per showing.
     std::optional<ToolLimits> Remembered(const char* tool);
     void Remember(const char* tool, const ToolLimits& limits, double asOf);
@@ -54,7 +55,7 @@ private:
     UsageScene scene_;
     std::unique_ptr<UsageSource> source_;
     ToolLimits claudeLimits_ = ToolLimits::Failed(LimitProblem::Loading);
-    // A result from an earlier request, posted after the page was hidden or asked again, is dropped.
+    // Only the current request can complete this fetch.
     uintptr_t claudeGeneration_ = 0;
     bool loadedCache_ = false;
     std::optional<ToolLimits> rememberedClaude_;

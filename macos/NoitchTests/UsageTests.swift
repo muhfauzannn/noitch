@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Security
 import Testing
 @testable import Noitch
 
@@ -169,6 +170,14 @@ struct UsageTests {
         // Half the window's cost came in the last half hour, so half of 40% did.
         let rate = try #require(LimitRates.claude([entry(now - 3600), entry(now - 600)], window: window, now: now))
         #expect(abs(rate - 20.0 / 1800) < 1e-9)
+    }
+
+    @Test func `a temporary Keychain failure does not block later requests`() {
+        #expect(ClaudeLimitSource.keychainProblem(for: errSecInteractionNotAllowed) == .unavailable)
+        #expect(ClaudeLimitSource.keychainProblem(for: errSecNotAvailable) == .unavailable)
+        #expect(ClaudeLimitSource.keychainProblem(for: errSecItemNotFound) == .signedOut)
+        #expect(ClaudeLimitSource.keychainProblem(for: errSecUserCanceled) == .keychainDenied)
+        #expect(ClaudeLimitSource.keychainProblem(for: errSecAuthFailed) == .keychainDenied)
     }
 
     @Test func `the usage response and stored login parse`() throws {

@@ -20,39 +20,39 @@ final class ClaudeLimitSource {
 
     func cancel() {
         task?.cancel()
-        task = nil
     }
 
-    /// Replaces any request still running. `completion` isn't called for a cancelled one.
-    func fetch(now: Double, completion: @escaping (ToolLimits) -> Void) {
-        cancel()
+    /// Completes with nil after a cancelled request has unwound, including any Keychain prompt.
+    func fetch(completion: @escaping (ToolLimits?) -> Void) {
         guard !Self.keychainDenied else {
             completion(.failed(.keychainDenied))
             return
         }
         task = Task {
-            let limits = await Self.request(now: now)
-            guard !Task.isCancelled else { return }
+            let limits = await Self.request()
             if limits.problem == .keychainDenied { Self.keychainDenied = true }
-            completion(limits)
+            task = nil
+            completion(Task.isCancelled ? nil : limits)
         }
     }
 
     private nonisolated enum LoginResult {
         case found(ClaudeUsageFormat.Login)
-        case missing
-        case denied
+        case failed(LimitProblem)
     }
 
     @concurrent
-    private static func request(now: Double) async -> ToolLimits {
+    private static func request() async -> ToolLimits {
         let login: ClaudeUsageFormat.Login
         switch readLogin() {
-        case .missing: return .failed(.signedOut)
-        case .denied: return .failed(.keychainDenied)
+        case let .failed(problem): return .failed(problem)
         case let .found(found): login = found
         }
-        if let expires = login.expiresAt, expires <= now { return .failed(.expired) }
+        guard !Task.isCancelled else { return .failed(.unavailable) }
+        if let expires = login.expiresAt, expires <= Date().timeIntervalSince1970 {
+            logger.notice("Claude Code login has expired")
+            return .failed(.expired)
+        }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
@@ -67,12 +67,16 @@ final class ClaudeLimitSource {
             let (data, response) = try await session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
-                logger.debug("Usage request answered \(status)")
+                logger.notice("Claude usage returned HTTP \(status)")
                 return .failed(status == 401 ? .expired : .unavailable)
             }
-            return ClaudeUsageFormat.limits(fromResponse: Array(data)[...]) ?? .failed(.unavailable)
+            if let limits = ClaudeUsageFormat.limits(fromResponse: Array(data)[...]) { return limits }
+            logger.notice("Claude usage response had no recognized limits")
+            return .failed(.unavailable)
         } catch {
-            logger.debug("Usage request failed: \(error.localizedDescription)")
+            if !Task.isCancelled {
+                logger.notice("Claude usage request failed (code \((error as NSError).code))")
+            }
             return .failed(.unavailable)
         }
     }
@@ -80,6 +84,7 @@ final class ClaudeLimitSource {
     /// Claude Code keeps its login as a generic password. The first read asks the user, through
     /// the system's own prompt, to let Noitch see it.
     private nonisolated static func readLogin() -> LoginResult {
+        guard !Task.isCancelled else { return .failed(.unavailable) }
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: "Claude Code-credentials",
@@ -90,12 +95,22 @@ final class ClaudeLimitSource {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         switch status {
         case errSecSuccess:
-            guard let data = item as? Data, let login = ClaudeUsageFormat.login(fromCredentials: Array(data)[...]) else { return .missing }
+            guard let data = item as? Data, let login = ClaudeUsageFormat.login(fromCredentials: Array(data)[...]) else {
+                logger.notice("Claude credentials could not be decoded")
+                return .failed(.unavailable)
+            }
             return .found(login)
-        case errSecItemNotFound:
-            return .missing
         default:
-            return .denied
+            logger.notice("Claude Keychain lookup failed (status \(status))")
+            return .failed(keychainProblem(for: status))
+        }
+    }
+
+    nonisolated static func keychainProblem(for status: OSStatus) -> LimitProblem {
+        switch status {
+        case errSecItemNotFound: .signedOut
+        case errSecUserCanceled, errSecAuthFailed: .keychainDenied
+        default: .unavailable
         }
     }
 }

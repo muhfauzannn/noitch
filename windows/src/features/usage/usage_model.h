@@ -123,7 +123,7 @@ inline std::pair<std::string, std::string> InsightText(const LimitInsight& insig
                 case LimitProblem::SignedOut: return {"Not signed in", "Sign in to Claude Code"};
                 case LimitProblem::Expired: return {"Login expired", "Run claude in a terminal"};
                 case LimitProblem::NoData: return {"No limits yet", "Use it once to see them"};
-                default: return {"Limits unavailable", "Trying again in a minute"};
+                default: return {"Limits unavailable", "Will retry while open"};
             }
     }
     return {"", ""};

@@ -106,9 +106,11 @@ void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context) {
 
 }  // namespace
 
-void ClaudeLimitSource::Fetch(HWND notify, uintptr_t generation, double now) {
+bool ClaudeLimitSource::Fetch(HWND notify, uintptr_t generation, double now) {
     auto* request = new Request{notify, generation, now};
-    if (!TrySubmitThreadpoolCallback(Run, request, nullptr)) delete request;
+    if (TrySubmitThreadpoolCallback(Run, request, nullptr)) return true;
+    delete request;
+    return false;
 }
 
 }  // namespace noitch
