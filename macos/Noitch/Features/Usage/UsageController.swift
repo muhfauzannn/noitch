@@ -35,7 +35,10 @@ final class UsageController {
         releaseTimer = nil
         isShown = true
         // Show what was last known at once, rather than an empty page while asking.
-        if claudeLimits.problem == .loading, let known = rememberedLimits()["claude"] { claudeLimits = known }
+        if claudeLimits.fiveHour == nil, claudeLimits.week == nil, var known = rememberedLimits()["claude"] {
+            if claudeLimits.problem != .loading { known.problem = claudeLimits.problem }
+            claudeLimits = known
+        }
         self.layout = layout
         self.scale = scale
         buildSceneIfNeeded()
@@ -47,6 +50,7 @@ final class UsageController {
         self.settings = settings
         guard isShown else { return }
         buildSceneIfNeeded()
+        if old.showClaude && !settings.showClaude { cancelClaudeFetch() }
         if settings.showClaude && !old.showClaude || settings.refreshMinutes < old.refreshMinutes {
             refresh()
         } else {
@@ -71,10 +75,7 @@ final class UsageController {
         isShown = false
         tickTimer?.invalidate()
         tickTimer = nil
-        claudeSource.cancel()
-        // A request cut short never answered, so the next showing asks again.
-        if isFetching { lastFetch = nil }
-        isFetching = false
+        cancelClaudeFetch()
         guard releaseTimer == nil else { return }
         let timer = Timer(timeInterval: Self.releaseDelay, repeats: false) { [unowned self] _ in
             MainActor.assumeIsolated { release() }
@@ -82,6 +83,12 @@ final class UsageController {
         timer.tolerance = 2
         RunLoop.main.add(timer, forMode: .common)
         releaseTimer = timer
+    }
+
+    private func cancelClaudeFetch() {
+        claudeSource.cancel()
+        // A request cut short never answered, so the next showing asks again.
+        if isFetching { lastFetch = nil }
     }
 
     func reveal(begin: CFTimeInterval) { scene?.reveal(begin: begin) }
@@ -92,7 +99,8 @@ final class UsageController {
         scene = nil
         source = nil
         log = UsageLog()
-        claudeLimits = .failed(.loading)
+        if let problem = claudeLimits.problem { claudeLimits = .failed(problem) }
+        else { claudeLimits = .failed(.loading) }
         remembered = nil
     }
 
@@ -133,31 +141,37 @@ final class UsageController {
         self.source = source
         log = source.refresh(now: now)
         render()
+        fetchClaudeIfDue(now: now)
+        scheduleTick(after: date)
+    }
+
+    private func fetchClaudeIfDue(now: Double) {
+        guard isShown, settings.showClaude, !isFetching else { return }
         let due = lastFetch.map { now - $0 >= settings.refreshMinutes * 60 - 5 } ?? true
-        guard settings.showClaude, due || claudeLimits.problem == .loading else {
-            scheduleTick(after: date)
-            return
-        }
+        guard due else { return }
         lastFetch = now
         isFetching = true
-        claudeSource.fetch(now: now) { [weak self] limits in
+        claudeSource.fetch { [weak self] limits in
             guard let self else { return }
             isFetching = false
+            guard isShown, settings.showClaude else { return }
             let now = Date().timeIntervalSince1970
+            guard let limits else {
+                // If the page reopened during a Keychain prompt, resume only after it has closed.
+                fetchClaudeIfDue(now: now)
+                return
+            }
             if limits.problem == nil {
                 claudeLimits = limits
                 remember("claude", limits, asOf: now)
-            } else if limits.problem == .unavailable || limits.problem == .expired, var known = rememberedLimits()["claude"] {
-                // Offline, refused or logged out for now: the last good numbers beat a blank page. An
-                // expired login still says so, because only the user can renew it.
-                if limits.problem == .expired { known.problem = .expired }
+            } else if var known = rememberedLimits()["claude"] {
+                known.problem = limits.problem
                 claudeLimits = known
             } else {
                 claudeLimits = limits
             }
             render()
         }
-        scheduleTick(after: date)
     }
 
     /// Combines the latest limits with the local logs. Cheap: no reading, no request.

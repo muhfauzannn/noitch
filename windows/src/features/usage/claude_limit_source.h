@@ -21,7 +21,7 @@ public:
     static constexpr UINT kMessage = WM_APP + 3;
 
     // wparam of kMessage is `generation`, and lparam a ToolLimits* that the receiver must delete.
-    static void Fetch(HWND notify, uintptr_t generation, double now);
+    static bool Fetch(HWND notify, uintptr_t generation, double now);
 };
 
 }  // namespace noitch

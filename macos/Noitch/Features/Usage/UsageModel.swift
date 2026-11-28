@@ -118,7 +118,7 @@ struct UsageModel: Equatable {
             case .signedOut: return ("Not signed in", "Sign in to Claude Code")
             case .expired: return ("Login expired", "Run claude in a terminal")
             case .keychainDenied: return ("No Keychain access", "Reopen Noitch to retry")
-            case .unavailable: return ("Limits unavailable", "Trying again in a minute")
+            case .unavailable: return ("Limits unavailable", "Will retry while open")
             case .noData: return ("No limits yet", "Use it once to see them")
             }
         }
